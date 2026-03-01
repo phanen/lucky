@@ -2,16 +2,23 @@ const std = @import("std");
 const log = std.log;
 const mem = std.mem;
 const meta = std.meta;
-// const os = std.os;
+const posix = std.posix;
 const os = struct {
-    pub usingnamespace std.os;
+    pub const fork = posix.fork;
+    pub const close = posix.close;
+    pub const exit = posix.exit;
+    pub const execvpeZ = posix.execvpeZ;
+    pub const waitpid = posix.waitpid;
+    pub fn getEnviron() [*:null]const ?[*:0]const u8 {
+        return @ptrCast(std.os.environ.ptr);
+    }
     pub const setsid = @cImport({
         @cInclude("unistd.h");
     }).setsid; // TODO: pr this function into zig std lib
 };
 
-const accord = @import("accord");
-const xzb = @import("xzb");
+const accord = @import("./accord.zig");
+const xzb = @import("./xzb.zig");
 const ziglua = @import("ziglua");
 
 const Lua = ziglua.Lua;
@@ -22,7 +29,7 @@ const Lua = ziglua.Lua;
 //       https://gitlab.freedesktop.org/xorg/xserver/-/merge_requests/530
 
 const Binding = struct {
-    lua: Lua,
+    lua: *Lua,
     bind: BindUnion,
     mod_mask: xzb.ModMask,
     on_press: ?i32,
@@ -53,7 +60,7 @@ const Binding = struct {
                 push(lua, x);
                 push(lua, y);
                 push(lua, window);
-                lua.protectedCall(3, 0, 0) catch |err| {
+                lua.protectedCall(.{ .args = 3 }) catch |err| {
                     log.err("{s}", .{to(lua, []const u8, -1)});
                     return err;
                 };
@@ -66,7 +73,7 @@ const Binding = struct {
                 _ = lua.rawGetIndex(-1, pressFn);
                 defer lua.pop(1);
                 push(lua, window);
-                lua.protectedCall(1, 0, 0) catch |err| {
+                lua.protectedCall(.{ .args = 1 }) catch |err| {
                     log.err("{s}", .{to(lua, []const u8, -1)});
                     return err;
                 };
@@ -79,7 +86,7 @@ const Binding = struct {
                 _ = lua.rawGetIndex(-1, pressFn);
                 defer lua.pop(1);
                 push(lua, window);
-                lua.protectedCall(1, 0, 0) catch |err| {
+                lua.protectedCall(.{ .args = 1 }) catch |err| {
                     log.err("{s}", .{to(lua, []const u8, -1)});
                     return err;
                 };
@@ -89,15 +96,15 @@ const Binding = struct {
 
     pub fn press(self: Binding, args: anytype) !void {
         if (self.on_press) |pressFn| {
-            var lua = self.lua;
+            const lua = self.lua;
             _ = lua.rawGetIndex(ziglua.registry_index, function_register);
             _ = lua.rawGetIndex(-1, pressFn);
             defer lua.pop(1);
             inline for (args) |arg| {
-                push(&lua, arg);
+                push(lua, arg);
             }
-            lua.protectedCall(args.len, 0, 0) catch |err| {
-                log.err("{s}", .{to(&lua, []const u8, -1)});
+            lua.protectedCall(.{ .args = args.len }) catch |err| {
+                log.err("{s}", .{to(lua, []const u8, -1)});
                 return err;
             };
         }
@@ -105,15 +112,15 @@ const Binding = struct {
 
     pub fn release(self: Binding, args: anytype) !void {
         if (self.on_release) |releaseFn| {
-            var lua = self.lua;
+            const lua = self.lua;
             _ = lua.rawGetIndex(ziglua.registry_index, function_register);
             _ = lua.rawGetIndex(-1, releaseFn);
             defer lua.pop(1);
             inline for (args) |arg| {
-                push(&lua, arg);
+                push(lua, arg);
             }
-            lua.protectedCall(args.len, 0, 0) catch |err| {
-                log.err("{s}", .{to(&lua, []const u8, -1)});
+            lua.protectedCall(.{ .args = args.len }) catch |err| {
+                log.err("{s}", .{to(lua, []const u8, -1)});
                 return err;
             };
         }
@@ -121,18 +128,18 @@ const Binding = struct {
 
     pub fn testFilter(self: Binding, args: anytype) !bool {
         if (self.filter) |filterFn| {
-            var lua = self.lua;
+            const lua = self.lua;
             _ = lua.rawGetIndex(ziglua.registry_index, function_register);
             _ = lua.rawGetIndex(-1, filterFn);
             defer lua.pop(2);
             inline for (args) |arg| {
-                push(&lua, arg);
+                push(lua, arg);
             }
-            lua.protectedCall(args.len, 1, 0) catch |err| {
-                log.err("{s}", .{to(&lua, []const u8, -1)});
+            lua.protectedCall(.{ .args = args.len, .results = 1 }) catch |err| {
+                log.err("{s}", .{to(lua, []const u8, -1)});
                 return err;
             };
-            return to(&lua, bool, -1);
+            return to(lua, bool, -1);
         } else return true;
     }
 };
@@ -170,12 +177,12 @@ const api = struct {
         }
 
         var binding: Binding = undefined;
-        binding.lua = lua.*;
+        binding.lua = lua;
         var keysym: xzb.Keysym = .no_symbol;
         var mouse_button: xzb.MouseButton = .any;
         var is_mouse = false;
         binding.mod_mask = .none;
-        var tokens = mem.tokenize(u8, bind_string, " ");
+        var tokens = mem.tokenizeAny(u8, bind_string, " ");
 
         while (tokens.next()) |token| {
             const mask_value = meta.stringToEnum(xzb.ModMask, token) orelse {
@@ -365,7 +372,7 @@ const api = struct {
                 .on_enter = enter,
                 .on_exit = exit,
             } };
-            button_bindings.append(binding) catch {
+            button_bindings.append(allocator, binding) catch {
                 log.err("Ran out of memory trying to allocate space for binding!", .{});
                 return 0;
             };
@@ -386,9 +393,9 @@ const api = struct {
                 .none,
                 .none,
                 .sync,
-                .@"async",
+                .async,
             ) catch |err| {
-                log.err("Error grabbing button for binding {s}: {!}", .{ bind_string, err });
+                log.err("Error grabbing button for binding {s}: {}", .{ bind_string, err });
                 return 0;
             };
         } else {
@@ -400,16 +407,16 @@ const api = struct {
                 return 0;
             }
             binding.bind = .{ .key = .{ .value = keysym } };
-            key_bindings.append(binding) catch {
+            key_bindings.append(allocator, binding) catch {
                 log.err("Ran out of memory trying to allocate space for binding!", .{});
                 return 0;
             };
             const keycode = (symbols.getKeycode(connection, keysym) catch |err| {
-                log.err("Error trying to get keycode: {!}", .{err});
+                log.err("Error trying to get keycode: {}", .{err});
                 return 0;
             })[0];
-            connection.grabKey(keycode, binding.mod_mask, true, screen.root, .@"async", .sync) catch |err| {
-                log.err("Error grabbing key for binding {s}: {!}", .{ bind_string, err });
+            connection.grabKey(keycode, binding.mod_mask, true, screen.root, .async, .sync) catch |err| {
+                log.err("Error grabbing key for binding {s}: {}", .{ bind_string, err });
                 return 0;
             };
         }
@@ -419,14 +426,14 @@ const api = struct {
 
     fn execute(arena: std.mem.Allocator, argv: []const []const u8, sync: bool) void {
         const pid = os.fork() catch |err| {
-            log.err("Error forking process: {!}", .{err});
+            log.err("Error forking process: {}", .{err});
             return;
         };
         if (pid == 0) {
             os.close(connection.getFileDescriptor());
 
             const pid2 = if (sync) 0 else os.fork() catch |err| {
-                log.err("Error forking process: {!}", .{err});
+                log.err("Error forking process: {}", .{err});
                 return;
             };
             if (pid2 == 0) {
@@ -444,10 +451,10 @@ const api = struct {
                 const err = os.execvpeZ(
                     argv_buf.ptr[0].?,
                     argv_buf.ptr,
-                    @ptrCast(os.environ.ptr),
+                    @ptrCast(os.getEnviron()),
                 );
 
-                log.err("Error executing command '{s}': {!}", .{ argv[0], err });
+                log.err("Error executing command '{s}': {}", .{ argv[0], err });
                 return;
             }
             if (!sync)
@@ -498,7 +505,7 @@ const api = struct {
     pub fn is_root(window: xzb.Window) bool {
         const tree = connection.queryTree(window);
         // catch |err| {
-        //     log.err("Error querying tree for window {d}: {!}", .{ @enumToInt(window), err });
+        //     log.err("Error querying tree for window {d}: {}", .{ @enumToInt(window), err });
         //     return false;
         // };
         defer tree.destroy();
@@ -524,7 +531,7 @@ const api = struct {
     pub fn get_focused_window() xzb.Window {
         return connection.getInputFocus();
         // catch |err| {
-        //     log.err("Error getting focused window: {!}", .{err});
+        //     log.err("Error getting focused window: {}", .{err});
         //     return .none;
         // };
     }
@@ -549,7 +556,7 @@ const api = struct {
         }
 
         const geometry = window.getGeometry(connection) catch |err| {
-            log.err("Error getting window geometry: {!}", .{err});
+            log.err("Error getting window geometry: {}", .{err});
             push(lua, @as(ziglua.Integer, 0));
             lua.setField(-2, "x");
             push(lua, @as(ziglua.Integer, 0));
@@ -586,7 +593,7 @@ const api = struct {
         }
 
         const property_reply = window.getProperty(connection, false, .wm_name, xzb.Atom.any, 0, 128) catch |err| {
-            log.err("Error getting window title: {!}", .{err});
+            log.err("Error getting window title: {}", .{err});
             push(lua, @as([]const u8, ""));
             return 1;
         };
@@ -614,7 +621,7 @@ const api = struct {
             return 1;
         }
         const property_reply = window.getProperty(connection, false, .wm_class, xzb.Atom.any, 0, 128) catch |err| {
-            log.err("Error getting window instance: {!}", .{err});
+            log.err("Error getting window instance: {}", .{err});
             return 0;
         };
         defer xzb.destroy(property_reply);
@@ -641,7 +648,7 @@ const api = struct {
             return 1;
         }
         const property_reply = window.getProperty(connection, false, .wm_class, xzb.Atom.any, 0, 128) catch |err| {
-            log.err("Error getting window class: {!}", .{err});
+            log.err("Error getting window class: {}", .{err});
             return 0;
         };
         defer xzb.destroy(property_reply);
@@ -668,7 +675,7 @@ const api = struct {
 
     // pub fn _key_down(keysym: xzb.Keysym) void {
     //     const keycodes = symbols.getKeycode(connection, keysym) catch |err| {
-    //         log.err("Error converting keysym to keycode: {!}", .{err});
+    //         log.err("Error converting keysym to keycode: {}", .{err});
     //         return;
     //     };
     //     if (keycodes.len == 0) {
@@ -676,7 +683,7 @@ const api = struct {
     //         return;
     //     }
     //     connection.fakeInput(.key_press, keycodes[0], .none, 0, 0, 0, .current) catch |err| {
-    //         log.err("Error sending input: {!}", .{err});
+    //         log.err("Error sending input: {}", .{err});
     //     };
     //     connection.flush() catch {
     //         log.err("Error flushing to X server!", .{});
@@ -685,7 +692,7 @@ const api = struct {
     //
     // pub fn _key_up(keysym: xzb.Keysym) void {
     //     const keycodes = symbols.getKeycode(connection, keysym) catch |err| {
-    //         log.err("Error converting keysym to keycode: {!}", .{err});
+    //         log.err("Error converting keysym to keycode: {}", .{err});
     //         return;
     //     };
     //     if (keycodes.len == 0) {
@@ -693,7 +700,7 @@ const api = struct {
     //         return;
     //     }
     //     connection.fakeInput(.key_release, keycodes[0], .none, 0, 0, 0, .current) catch |err| {
-    //         log.err("Error sending input: {!}", .{err});
+    //         log.err("Error sending input: {}", .{err});
     //     };
     //     connection.flush() catch {
     //         log.err("Error flushing to X server!", .{});
@@ -707,7 +714,7 @@ const api = struct {
         unbindAll();
 
         loadApiAndConfig(lua) catch |err| {
-            log.err("Error loading lua api or config: {!}", .{err});
+            log.err("Error loading lua api or config: {}", .{err});
         };
 
         return 0;
@@ -737,18 +744,18 @@ fn parseKey(
             binding.mod_mask == mod_mask;
         if (binding.bind.key.value == keysym and has_mod_mask) {
             const filter_result = binding.testFilter(.{window}) catch |err| {
-                log.err("Error running filter function: {!}", .{err});
+                log.err("Error running filter function: {}", .{err});
                 return false;
             };
             if (filter_result) {
                 if (pressed) {
                     binding.press(.{window}) catch |err| {
-                        log.err("Error calling press function: {!}", .{err});
+                        log.err("Error calling press function: {}", .{err});
                         return false;
                     };
                 } else {
                     binding.release(.{window}) catch |err| {
-                        log.err("Error calling release function: {!}", .{err});
+                        log.err("Error calling release function: {}", .{err});
                         return false;
                     };
                 }
@@ -775,18 +782,18 @@ fn parseButton(
             binding.mod_mask == mod_mask;
         if (binding.bind.button.value == mouse_button and has_mod_mask) {
             const filter_result = binding.testFilter(.{ x, y, window }) catch |err| {
-                log.err("Error running filter function: {!}", .{err});
+                log.err("Error running filter function: {}", .{err});
                 return .{ undefined, false };
             };
             if (filter_result) {
                 if (pressed) {
                     binding.press(.{ x, y, window }) catch |err| {
-                        log.err("Error calling press function: {!}", .{err});
+                        log.err("Error calling press function: {}", .{err});
                         return .{ undefined, false };
                     };
                 } else {
                     binding.release(.{ x, y, window }) catch |err| {
-                        log.err("Error calling release function: {!}", .{err});
+                        log.err("Error calling release function: {}", .{err});
                         return .{ undefined, false };
                     };
                 }
@@ -802,31 +809,31 @@ fn parseButton(
 // TODO: bubble up errors, or add messages for them
 fn to(lua: *Lua, comptime T: type, index: i32) T {
     switch (@typeInfo(T)) {
-        .Int => {
-            const int = lua.toInteger(index);
+        .int => {
+            const int = lua.toInteger(index) catch 0;
             return @intCast(int);
         },
-        .Enum => |Enum| {
-            const int = lua.toInteger(index);
+        .@"enum" => |Enum| {
+            const int = lua.toInteger(index) catch 0;
             return @enumFromInt(@as(Enum.tag_type, @intCast(int)));
         },
-        .Float => {
+        .float => {
             const float = lua.toNumber(index) catch 0.0;
             return @floatCast(float);
         },
-        .Bool => {
+        .bool => {
             const boolean = lua.toBoolean(index);
             return boolean;
         },
-        .Pointer => |Pointer| {
-            if (Pointer.size == .One) {
+        .pointer => |Pointer| {
+            if (Pointer.size == .one) {
                 compileError(
                     "Unsupported to type '{s}' for lua function!",
                     .{@typeName(T)},
                 );
-            } else if (Pointer.size == .Slice) {
+            } else if (Pointer.size == .slice) {
                 if (Pointer.child == u8) {
-                    const string = lua.toBytes(index) catch "";
+                    const string = lua.toString(index) catch "";
                     return string;
                 } else {
                     compileError(
@@ -851,14 +858,14 @@ fn to(lua: *Lua, comptime T: type, index: i32) T {
 fn push(lua: *Lua, value: anytype) void {
     const T = @TypeOf(value);
     switch (@typeInfo(T)) {
-        .Fn => lua.pushFunction(wrap(value)),
-        .Int => lua.pushInteger(@intCast(value)),
-        .Enum => lua.pushInteger(@intCast(@intFromEnum(value))),
-        .Float => lua.pushNumber(@floatCast(value)),
-        .Bool => lua.pushBoolean(value),
-        .Pointer => |Pointer| {
-            if (Pointer.size == .Slice and Pointer.child == u8) {
-                _ = lua.pushBytes(value);
+        .@"fn" => lua.pushFunction(wrap(value)),
+        .int => lua.pushInteger(@intCast(value)),
+        .@"enum" => lua.pushInteger(@intCast(@intFromEnum(value))),
+        .float => lua.pushNumber(@floatCast(value)),
+        .bool => lua.pushBoolean(value),
+        .pointer => |Pointer| {
+            if (Pointer.size == .slice and Pointer.child == u8) {
+                _ = lua.pushString(value);
             } else {
                 compileError(
                     "Unsupported push type '{s}' for lua function!",
@@ -866,9 +873,9 @@ fn push(lua: *Lua, value: anytype) void {
                 );
             }
         },
-        .Type => {
+        .type => {
             const info = @typeInfo(value);
-            if (info != .Struct) {
+            if (info != .@"struct") {
                 compileError(
                     "Unsupported push type '{s}' for lua function!",
                     .{@typeName(value)},
@@ -876,7 +883,7 @@ fn push(lua: *Lua, value: anytype) void {
             }
             createTable(lua, value);
         },
-        .Void => {},
+        .void => {},
         else => compileError(
             "Unsupported return push '{s}' for lua function!",
             .{@typeName(T)},
@@ -886,19 +893,26 @@ fn push(lua: *Lua, value: anytype) void {
 
 fn wrap(function: anytype) ziglua.CFn {
     switch (@TypeOf(function)) {
-        ziglua.LuaState,
-        ziglua.ZigFn,
-        ziglua.ZigHookFn,
-        ziglua.ZigContFn,
-        ziglua.ZigReaderFn,
-        ziglua.ZigWarnFn,
-        ziglua.ZigWriterFn,
-        => return ziglua.wrap(function),
+        ziglua.CFn,
+        ziglua.CHookFn,
+        ziglua.CContFn,
+        ziglua.CReaderFn,
+        ziglua.CWarnFn,
+        ziglua.CWriterFn,
+        => return function,
         else => {},
     }
 
+    const fn_info = @typeInfo(@TypeOf(function)).@"fn";
+    const params = fn_info.params;
+
+    // If the function takes *Lua as first arg, delegate to ziglua.wrap directly
+    if (params.len >= 1 and params[0].type.? == *Lua) {
+        return ziglua.wrap(function);
+    }
+
     const ArgsT = meta.ArgsTuple(@TypeOf(function));
-    const ResultT = @typeInfo(@TypeOf(function)).Fn.return_type.?;
+    const ResultT = fn_info.return_type.?;
     const registerFn = struct {
         pub fn registerFn(l: *Lua) i32 {
             var args: ArgsT = undefined;
@@ -924,7 +938,7 @@ fn register(lua: *Lua, name: [:0]const u8, function: anytype) void {
 
 fn GetFnType(comptime name: [:0]const u8, comptime signature: type) type {
     const ArgsT = meta.ArgsTuple(signature);
-    const ResultT = @typeInfo(signature).Fn.return_type.?;
+    const ResultT = @typeInfo(signature).@"fn".return_type.?;
     const fields = meta.fields(ArgsT);
     const LuaFunctionWrapper = struct {
         lua: *Lua,
@@ -935,11 +949,11 @@ fn GetFnType(comptime name: [:0]const u8, comptime signature: type) type {
                 push(self.lua, args[i]);
             }
             if (ResultT != void) {
-                try self.lua.protectedCall(fields.len, 1, 0);
+                try self.lua.protectedCall(.{ .args = fields.len, .results = 1 });
                 defer self.lua.pop(1);
                 return to(self.lua, ResultT, -1);
             } else {
-                try self.lua.protectedCall(fields.len, 0, 0);
+                try self.lua.protectedCall(.{ .args = fields.len });
             }
         }
     };
@@ -961,8 +975,8 @@ fn createTable(lua: *Lua, source: anytype) void {
 }
 
 fn unbindAll() void {
-    key_bindings.clearAndFree();
-    button_bindings.clearAndFree();
+    key_bindings.clearAndFree(allocator);
+    button_bindings.clearAndFree(allocator);
     connection.ungrabButton(.any, .any, screen.root);
     connection.ungrabKey(.any, .any, screen.root);
 }
@@ -979,12 +993,12 @@ fn loadApiAndConfig(lua: *Lua) !void {
     lua.loadFile(config_path) catch |err| {
         log.err("{s}", .{to(lua, []const u8, -1)});
         switch (err) {
-            error.File => return error.ConfigFileNotFound,
+            error.LuaFile => return error.ConfigFileNotFound,
             else => return error.ConfigLoadError,
         }
     };
 
-    lua.protectedCall(0, 0, 0) catch |err| {
+    lua.protectedCall(.{}) catch |err| {
         log.err("{s}", .{to(lua, []const u8, -1)});
         return err;
     };
@@ -995,10 +1009,35 @@ var connection: *xzb.Connection = undefined;
 var screen: xzb.Screen = undefined;
 var symbols: *xzb.KeySymbols = undefined;
 var function_register: i32 = undefined;
-var key_bindings: std.ArrayList(Binding) = undefined;
-var button_bindings: std.ArrayList(Binding) = undefined;
+var key_bindings: std.ArrayList(Binding) = .empty;
+var button_bindings: std.ArrayList(Binding) = .empty;
 var config_path: [:0]const u8 = undefined;
-var mouse_stack = std.BoundedArray(Binding.ButtonValue, 255).init(0) catch unreachable;
+const MouseStack = struct {
+    buffer: [255]Binding.ButtonValue = undefined,
+    len: usize = 0,
+
+    pub fn append(self: *MouseStack, item: Binding.ButtonValue) void {
+        if (self.len < 255) {
+            self.buffer[self.len] = item;
+            self.len += 1;
+        }
+    }
+
+    pub fn constSlice(self: *const MouseStack) []const Binding.ButtonValue {
+        return self.buffer[0..self.len];
+    }
+
+    pub fn orderedRemove(self: *MouseStack, index: usize) Binding.ButtonValue {
+        const item = self.buffer[index];
+        var i = index;
+        while (i < self.len - 1) : (i += 1) {
+            self.buffer[i] = self.buffer[i + 1];
+        }
+        self.len -= 1;
+        return item;
+    }
+};
+var mouse_stack: MouseStack = .{};
 var hovered_window: xzb.Window = .none;
 var motion_counter: usize = 0;
 
@@ -1019,14 +1058,14 @@ pub fn main() anyerror!u8 {
             break :full_path try allocator.dupeZ(u8, config);
         } else {
             const config_base_path = options.config orelse base_path: {
-                const xdg_config_home = os.getenv("XDG_CONFIG_HOME");
+                const xdg_config_home = std.posix.getenv("XDG_CONFIG_HOME");
                 if (xdg_config_home) |path| {
                     break :base_path try mem.join(allocator, "/", &.{ path, "lucky" });
                 } else {
                     const path = try mem.join(
                         allocator,
                         "/",
-                        &.{ os.getenv("HOME").?, ".config" },
+                        &.{ std.posix.getenv("HOME").?, ".config" },
                     );
                     defer allocator.free(path);
                     break :base_path try mem.join(allocator, "/", &.{ path, "lucky" });
@@ -1038,13 +1077,13 @@ pub fn main() anyerror!u8 {
     };
     defer allocator.free(config_path);
 
-    key_bindings = std.ArrayList(Binding).init(allocator);
-    defer key_bindings.clearAndFree();
+    key_bindings = .empty;
+    defer key_bindings.deinit(allocator);
 
-    button_bindings = std.ArrayList(Binding).init(allocator);
-    defer button_bindings.clearAndFree();
+    button_bindings = .empty;
+    defer button_bindings.deinit(allocator);
 
-    var lua = try Lua.init(&allocator);
+    var lua = try Lua.init(allocator);
     defer lua.deinit();
 
     lua.newTable();
@@ -1059,17 +1098,17 @@ pub fn main() anyerror!u8 {
 
     symbols = try xzb.KeySymbols.alloc(connection);
 
-    loadApiAndConfig(&lua) catch |err| switch (err) {
+    loadApiAndConfig(lua) catch |err| switch (err) {
         error.ConfigFileNotFound => {
             log.err("File '{s}' not found!", .{config_path});
             return 1;
         },
         error.ConfigLoadError => {
-            log.err("Unable to load file '{s}': {!}", .{ config_path, err });
+            log.err("Unable to load file '{s}': {}", .{ config_path, err });
             return 1;
         },
         else => {
-            log.err("Error loading lua api or config: {!}", .{err});
+            log.err("Error loading lua api or config: {}", .{err});
             return 1;
         },
     };
@@ -1097,7 +1136,7 @@ pub fn main() anyerror!u8 {
 
                 if (result) {
                     if (pressed) {
-                        mouse_stack.append(binding.bind.button) catch unreachable;
+                        mouse_stack.append(binding.bind.button);
                     }
                     connection.allowEvents(.sync_pointer, .current);
                 } else {
@@ -1127,18 +1166,18 @@ pub fn main() anyerror!u8 {
                     const button = mouse_stack.buffer[mouse_stack.len - 1];
                     if (motion_counter >= button.motion_resolution) {
                         motion_counter = 0;
-                        button.motion(&lua, motion.root_x, motion.root_y, window) catch |err| {
-                            log.err("Error calling motion function: {!}", .{err});
+                        button.motion(lua, motion.root_x, motion.root_y, window) catch |err| {
+                            log.err("Error calling motion function: {}", .{err});
                         };
                     }
                     if (hovered_window != window) {
                         if (hovered_window != .none) {
-                            button.exit(&lua, hovered_window) catch |err| {
-                                log.err("Error calling exit function: {!}", .{err});
+                            button.exit(lua, hovered_window) catch |err| {
+                                log.err("Error calling exit function: {}", .{err});
                             };
                         }
-                        button.enter(&lua, window) catch |err| {
-                            log.err("Error calling enter function: {!}", .{err});
+                        button.enter(lua, window) catch |err| {
+                            log.err("Error calling enter function: {}", .{err});
                         };
                         hovered_window = window;
                     }

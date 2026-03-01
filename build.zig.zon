@@ -1,19 +1,12 @@
 .{
-    .name = "lucky",
+    .name = .lucky,
+    .fingerprint = 0x2340337263e6cf1f,
     .version = "0.2.0",
     .dependencies = .{
-        .accord = .{
-            .url = "https://github.com/BanchouBoo/accord/archive/7674de5709b672f8021adf68ce65a611c56f2402.tar.gz",
-            .hash = "12207ef226016de8027afc5ac0b4bfebeec0f4d0bfd10fd3f17af74b92546930ad9f",
-        },
-        .xzb = .{
-            .url = "https://github.com/BanchouBoo/xzb/archive/e1ce5bad027e0ca70863d4b2a03242e74086d983.tar.gz",
-            .hash = "1220793312d155e18e11bb2d5c7afe623d6afc832397e454b2352bf22bae03bbeec0",
-        },
         .ziglua = .{
-            .url = "https://github.com/natecraddock/ziglua/archive/a213c57a32552c7d27318f1c4f6c4685bad54d9e.tar.gz",
-            .hash = "1220d1c61a0788d0fc4b88947a67746009cf5b00c59222a495682235bdf415ce9531",
+            .path = "../ziglua",
         },
     },
     .paths = .{""},
 }
+
